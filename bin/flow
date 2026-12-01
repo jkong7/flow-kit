@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 import argparse
 import datetime
+import fcntl
 import json
+import math
 import os
 import signal
 import subprocess
@@ -72,8 +74,10 @@ def read_session():
 
 def write_session(s):
     os.makedirs(state_dir(), exist_ok=True)
-    with open(session_file(), "w") as f:
+    path = session_file()
+    with open(path + ".tmp", "w") as f:
         json.dump(s, f)
+    os.replace(path + ".tmp", path)
 
 
 def clear_session():
@@ -165,11 +169,17 @@ def cmd_start(cfg, args):
             minutes = float(args.minutes)
         except ValueError:
             words.insert(0, args.minutes)
-    if minutes <= 0:
-        print("flow: minutes must be positive")
-        return 2
     goal = " ".join(words).strip() or cfg["default_goal"]
     t = now()
+    duration = minutes * 60
+    try:
+        if not math.isfinite(duration) or duration < 1:
+            raise ValueError
+        ends_at = t + duration
+        until = datetime.datetime.fromtimestamp(ends_at).strftime("%-I:%M%p").lower()
+    except (ValueError, OverflowError, OSError):
+        print("flow: minutes must describe a valid duration of at least one second")
+        return 2
 
     if cfg["raycast_focus"]:
         raycast_focus_start(cfg, goal, minutes)
@@ -183,9 +193,8 @@ def cmd_start(cfg, args):
     for url in cfg["open_urls"]:
         run(["open", url])
 
-    pid = spawn_timer(int(minutes * 60))
-    write_session({"goal": goal, "minutes": minutes, "started_at": t, "ends_at": t + minutes * 60, "timer_pid": pid})
-    until = datetime.datetime.fromtimestamp(t + minutes * 60).strftime("%-I:%M%p").lower()
+    pid = spawn_timer(math.ceil(duration))
+    write_session({"goal": goal, "minutes": minutes, "started_at": t, "ends_at": ends_at, "timer_pid": pid})
     print("flow: %s on \"%s\" (until %s)" % (fmt_min(minutes), goal, until))
     return 0
 
@@ -195,7 +204,11 @@ def cmd_stop(cfg, args, completed=False):
     if not s:
         print("flow: no session running")
         return 1
-    kill_timer(s)
+    if completed:
+        if not DRY and s.get("timer_pid") != os.getppid():
+            return 1
+    else:
+        kill_timer(s)
     teardown(cfg)
     entry = log_session(s, now(), completed)
     clear_session()
@@ -221,10 +234,15 @@ def cmd_extend(cfg, args):
     if not s:
         print("flow: no session running")
         return 1
+    ends_at = s["ends_at"] + args.minutes * 60
+    left = ends_at - now()
+    if args.minutes <= 0 or left <= 0:
+        print("flow: extension must be positive and leave time remaining")
+        return 2
     kill_timer(s)
-    s["ends_at"] += args.minutes * 60
+    s["ends_at"] = ends_at
     s["minutes"] += args.minutes
-    s["timer_pid"] = spawn_timer(int(s["ends_at"] - now()))
+    s["timer_pid"] = spawn_timer(math.ceil(left))
     write_session(s)
     print("flow: +%dm, %s left" % (args.minutes, fmt_min((s["ends_at"] - now()) / 60)))
     return 0
@@ -284,16 +302,17 @@ def main(argv=None):
     sub.add_parser("_end")
     args = ap.parse_args(argv)
     cfg = load_config()
-    if args.cmd == "start":
-        return cmd_start(cfg, args)
-    if args.cmd == "stop":
-        return cmd_stop(cfg, args)
-    if args.cmd == "_end":
-        return cmd_stop(cfg, args, completed=True)
     if args.cmd == "status":
         return cmd_status(cfg, args)
-    if args.cmd == "extend":
-        return cmd_extend(cfg, args)
+    if args.cmd in ("start", "stop", "_end", "extend"):
+        os.makedirs(state_dir(), exist_ok=True)
+        with open(session_file() + ".lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if args.cmd == "start":
+                return cmd_start(cfg, args)
+            if args.cmd == "extend":
+                return cmd_extend(cfg, args)
+            return cmd_stop(cfg, args, completed=args.cmd == "_end")
     if args.cmd == "log":
         return cmd_log(cfg, args)
     if args.cmd == "config":
