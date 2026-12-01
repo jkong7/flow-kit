@@ -207,19 +207,30 @@ def scan_worktrees(dev):
         for wt in trees[1:]:
             if not os.path.isdir(wt):
                 continue
-            dirty = bool(sh(["git", "-C", wt, "status", "--porcelain"]).strip())
+            try:
+                status = subprocess.run(["git", "-C", wt, "status", "--porcelain", "--ignored",
+                                         "--untracked-files=normal"], capture_output=True, text=True, timeout=60)
+            except (OSError, subprocess.TimeoutExpired):
+                status = None
+            checked = status is not None and status.returncode == 0
+            dirty = checked and bool(status.stdout.strip())
             merged = bool(base) and subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor",
                                                     sh(["git", "-C", wt, "rev-parse", "HEAD"]).strip(), base],
                                                    capture_output=True).returncode == 0
             branch = sh(["git", "-C", wt, "branch", "--show-current"]).strip() or "detached"
-            safe = merged and not dirty
-            reason = "clean and merged into %s" % base if safe else (
-                "has uncommitted changes" if dirty else "has commits not in %s" % (base or "a default branch"))
+            safe = merged and checked and not dirty
+            if not checked:
+                reason = "could not check worktree status"
+            elif dirty:
+                reason = "has uncommitted changes or ignored files"
+            elif not merged:
+                reason = "has commits not in %s" % (base or "a default branch")
+            else:
+                reason = "clean and merged into %s" % base
             where = os.path.relpath(wt, dev) if wt.startswith(dev + os.sep) else wt
             out.append(finding("worktree:%s" % wt, "worktrees", "%s worktree %s [%s]" % (os.path.basename(repo),
                                where, branch), safe, "safe" if safe else "review", reason,
-                               "git -C %s worktree remove %s%s" % (shlex.quote(repo), "--force " if safe else "",
-                                                                  shlex.quote(wt)), size=du(wt)))
+                               "git -C %s worktree remove %s" % (shlex.quote(repo), shlex.quote(wt)), size=du(wt)))
     return out
 
 
