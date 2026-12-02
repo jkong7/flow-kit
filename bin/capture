@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import datetime
+import fcntl
 import os
 import re
 import subprocess
@@ -26,6 +27,7 @@ def now():
 def read_items():
     try:
         with open(inbox_path()) as f:
+            fcntl.flock(f, fcntl.LOCK_SH)
             return f.read().splitlines()
     except FileNotFoundError:
         return []
@@ -60,10 +62,10 @@ def append(text):
     if os.environ.get("FLOWKIT_DRY_RUN") == "1":
         print("DRY: append to %s: %s" % (path, line))
         return line
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    new = not os.path.exists(path) or os.path.getsize(path) == 0
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     with open(path, "a") as f:
-        if new:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        if os.fstat(f.fileno()).st_size == 0:
             f.write("# Inbox\n\n")
         f.write(line + "\n")
     return line
@@ -84,22 +86,29 @@ def main(argv=None):
     if args.path:
         print(inbox_path())
         return 0
-    lines = read_items()
     if args.count:
-        print(len(open_items(lines)))
+        print(len(open_items(read_items())))
         return 0
     if args.list:
-        for n, (_, text) in enumerate(open_items(lines), 1):
+        for n, (_, text) in enumerate(open_items(read_items()), 1):
             print("%2d. %s" % (n, text))
         return 0
-    if args.done:
-        items = open_items(lines)
-        if not 1 <= args.done <= len(items):
-            sys.exit("capture: no open item %d" % args.done)
-        idx, text = items[args.done - 1]
-        lines[idx] = "- [x] " + text
-        with open(inbox_path(), "w") as f:
-            f.write("\n".join(lines) + "\n")
+    if args.done is not None:
+        error = "capture: no open item %d" % args.done
+        try:
+            with open(inbox_path(), "r+") as f:
+                fcntl.flock(f, fcntl.LOCK_EX)
+                lines = f.read().splitlines()
+                items = open_items(lines)
+                if not 1 <= args.done <= len(items):
+                    sys.exit(error)
+                idx, text = items[args.done - 1]
+                lines[idx] = "- [x] " + text
+                f.seek(0)
+                f.write("\n".join(lines) + "\n")
+                f.truncate()
+        except FileNotFoundError:
+            sys.exit(error)
         print("done: " + text)
         return 0
     if args.open:

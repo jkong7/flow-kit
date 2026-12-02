@@ -74,15 +74,19 @@ def keystroke(key):
 
 def grab_selection():
     before = pbpaste()
-    pbcopy("⁣")
-    keystroke("c")
-    for _ in range(20):
-        time.sleep(0.05)
-        now = pbpaste()
-        if now != "⁣":
-            return now, before
-    pbcopy(before)
-    return before, before
+    try:
+        pbcopy("⁣")
+        keystroke("c")
+        for _ in range(20):
+            time.sleep(0.05)
+            selected = pbpaste()
+            if selected != "⁣":
+                if selected.strip():
+                    return selected, before
+                break
+    finally:
+        pbcopy(before)
+    sys.exit("ask: no text selection")
 
 
 def claude_bin():
@@ -117,6 +121,8 @@ def call_claude(system, text, model):
 
 def staged_diff():
     out = subprocess.run(["git", "diff", "--staged"], capture_output=True, text=True)
+    if out.returncode != 0:
+        sys.exit("ask: git diff --staged failed: %s" % out.stderr.strip())
     return out.stdout
 
 
@@ -155,14 +161,13 @@ def main(argv=None):
 
     previous = None
     arg_text = " ".join(words).strip()
+    body = ""
     if args.selection:
         body, previous = grab_selection()
     elif not sys.stdin.isatty() and os.environ.get("FLOWKIT_IGNORE_STDIN") != "1":
         body = sys.stdin.read()
-    elif kind == "diff":
+    if kind == "diff" and not body.strip():
         body = staged_diff()
-    else:
-        body = ""
 
     if args.preset in ("reply", "translate") and arg_text:
         body = (body or pbpaste()) + "\n\nINTENT: " + arg_text
@@ -171,6 +176,8 @@ def main(argv=None):
     elif arg_text:
         body = arg_text + "\n\n" + body
     if not body.strip():
+        if kind == "diff":
+            sys.exit("ask: no staged diff")
         body = pbpaste()
     if not body.strip():
         sys.exit("ask: no input (pass text, pipe stdin, or copy something)")

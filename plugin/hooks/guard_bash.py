@@ -77,6 +77,8 @@ def check_rm(toks, raw):
 def check_push(toks):
     if len(toks) < 2 or os.path.basename(toks[0]) != "git" or "push" not in toks:
         return None
+    if toks[1] != "push" and not toks[1].startswith("-"):
+        return None
     rest = toks[toks.index("push") + 1:]
     forced = any(t in ("-f", "--force") or (t.startswith("-") and not t.startswith("--") and "f" in t) for t in rest)
     forced = forced or any(t.startswith("+") for t in rest)
@@ -115,7 +117,12 @@ def evaluate(command):
             if check:
                 hits.append(check)
     for pattern, action, reason in REGEX_RULES + load_extra():
-        if re.search(pattern, command):
+        try:
+            matched = re.search(pattern, command)
+        except (re.error, TypeError):
+            hits.append(("ask", "invalid custom guard pattern"))
+            continue
+        if matched:
             hits.append((action, reason))
     if not hits:
         return None
