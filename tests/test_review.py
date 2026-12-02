@@ -19,7 +19,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class ReviewTest(unittest.TestCase):
     def setUp(self):
-        self.home = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="flow kit ")))
+        tmp = tempfile.TemporaryDirectory(prefix="flow kit ")
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
         self.cfg = self.home / "config"
         self.state = self.home / "state"
         self.inbox = self.home / "inbox.md"
@@ -29,7 +31,9 @@ class ReviewTest(unittest.TestCase):
         self.commands = self.home / "commands"
         self.commands.mkdir()
         self.env["PATH"] = str(self.commands) + os.pathsep + os.environ["PATH"]
-        self.enterContext(patch.dict(os.environ, self.env, clear=True))
+        patcher = patch.dict(os.environ, self.env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def call(self, name, *args, stdin="", **env):
         return subprocess.run([sys.executable, str(ROOT / "bin" / name), *args],
