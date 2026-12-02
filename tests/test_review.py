@@ -21,7 +21,7 @@ class ReviewTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="flow kit ")
         self.addCleanup(tmp.cleanup)
-        self.home = Path(tmp.name)
+        self.home = Path(tmp.name).resolve()
         self.cfg = self.home / "config"
         self.state = self.home / "state"
         self.inbox = self.home / "inbox.md"
